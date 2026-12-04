@@ -218,6 +218,8 @@ class Inspector:
         if mtype == "welcome":
             # New connection: seq and session state start again.
             self.checker = SessionChecker()
+            # The 20 Hz check (§9.3) measures gaps within one connection, not the reconnection.
+            self.packets.last_tempo_arrival = None
             if self.args.topics:
                 self.checker.on_sent({"type": "subscribe", "topics": self.args.topics.split(",")})
         self.counts[mtype] += 1
