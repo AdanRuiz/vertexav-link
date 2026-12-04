@@ -9,6 +9,7 @@ import websockets
 
 from vertexav import proto, security
 from vertexav.emitter import Emitter, EmitterConfig
+from vertexav.inspector import Inspector, build_parser
 from vertexav.receiver import FatalSessionError, Receiver, ReceiverConfig
 from vertexav.schema import SessionChecker, validate_message
 from vertexav.sim import FAST, Simulation
@@ -160,6 +161,34 @@ async def test_simulation_messages_are_valid():
     assert rx.stats["packet_errors"] == 0
     assert rx.current_section() is not None
     sim_task.cancel()
+    await rx.stop()
+    await em.stop()
+    task.cancel()
+
+
+async def test_inspector_rate_check_restarts_with_each_connection():
+    """An emitter restart is not a hole in the tempo stream (§9.3): count gaps per connection."""
+    em = await _emitter()
+    em.set_tempo(Tempo(bpm=128, anchor_t=em.now(), playing=True))
+    port, udp_port = em.cfg.port, em.cfg.udp_port
+    rx = Receiver(ReceiverConfig(host="127.0.0.1", port=port))
+    ins = Inspector(build_parser().parse_args(["--quiet"]), rx)
+    task = asyncio.create_task(rx.run())
+    await asyncio.wait_for(rx.connected.wait(), 5)
+    await asyncio.sleep(0.6)
+    assert ins.packets.counts[proto.KIND_TEMPO] > 0
+    rx.connected.clear()
+    await em.stop()
+    await asyncio.sleep(0.5)
+    em = Emitter(EmitterConfig(host="127.0.0.1", port=port, udp_port=udp_port, announce=False, id="vx-test01"))
+    await em.start()
+    em.set_tempo(Tempo(bpm=128, anchor_t=em.now(), playing=True))
+    await asyncio.wait_for(rx.connected.wait(), 10)
+    before = ins.packets.counts[proto.KIND_TEMPO]
+    await asyncio.sleep(0.6)
+    assert ins.counts["welcome"] == 2 and rx.stats["reconnects"] >= 1
+    assert ins.packets.counts[proto.KIND_TEMPO] > before
+    assert ins.packets.gap_warnings == 0 and ins.packets.max_gap_us < 100_000
     await rx.stop()
     await em.stop()
     task.cancel()
